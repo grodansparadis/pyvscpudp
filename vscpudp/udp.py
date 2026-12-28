@@ -1,12 +1,12 @@
 # FILE: udp.py
 #
-# VSCP UDP functionality
+# VSCP UDP client
 #
-# This file is part of the VSCP (http://www.vscp.org)
+# This file is part of the VSCP (https://www.vscp.org)
 #
 # The MIT License (MIT)
 #
-# Copyright (c) 2000-2020 Ake Hedman, Grodans Paradis AB <info@grodansparadis.com>
+# Copyright (c) 2000-2026 Ake Hedman, Grodans Paradis AB <info@grodansparadis.com>
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -26,144 +26,33 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-import time
-import struct
-import socket
-import sys
-import datetime
-from ctypes import *
-from PyCRC.CRCCCITT import CRCCCITT     # pythoncrc
-from Crypto.Hash import SHA256
-from Crypto.Cipher import AES
-from Crypto import Random
+"""VSCP over UDP."""
 
-#from vscp import *
-import vscp.py
+from .datagram import DatagramClient
 
-################################################################################
-# Create a VSCP frame
-#
+VSCP_DEFAULT_UDP_PORT = 33333
 
-def makeVscpFrame( ptype, e ):
-    
-    # Must be ex version
-    if not isinstance(e,vscpEventEx):
-        raise ValueError('VSCP event must be vscpEventEx not vscpEvent.')
 
-    if e.sizedata > vscp.VSCP_LEVEL2_MAXDATA:
-        raise ValueError('VSCP event has data size that is greater than allowed.')
+class UdpClient(DatagramClient):
+    """Send and receive VSCP events over UDP (IPv4 or IPv6).
 
-    # Create room for possible max frame
-    frame = bytearray( 1 + \
-                        vscp.VSCP_MULTICAST_PACKET0_HEADER_LENGTH + \
-                        vscp.VSCP_LEVEL2_MAXDATA + \
-                        2 )
+    The default destination is the broadcast address 255.255.255.255 on port
+    33333, as for vscpClientUdp. See DatagramClient for the arguments.
 
-    # Frame type, Type 0, unencrypted
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_PKTTYPE ] = ptype
+    Example::
 
-    # Head
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_HEAD_MSB ] = ((e.head) >> 8 & 0xff)
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_HEAD_LSB ] = e.head & 0xff
+        from vscpudp import UdpClient, new_event
 
-    # Timestamp       
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_TIMESTAMP ] = ((e.timestamp) >> 24 & 0xff)
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_TIMESTAMP + 1 ] = ((e.timestamp) >> 8 & 0xff)
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_TIMESTAMP + 2 ] = ((e.timestamp) >> 8 & 0xff)
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_TIMESTAMP + 3 ] = e.timestamp & 0xff    
+        with UdpClient("192.168.1.255", encryption="aes128",
+                       key="A4A86F7D7E119BA3F0CD06881E371B98") as client:
+            client.send(new_event(vscp_class=10, vscp_type=6,
+                                  data=[0x89, 0x02, 0x00, 0xE6]))
+            event = client.receive(timeout=5)
+    """
 
-    # UTC time
-    dt = datetime.datetime.utcnow()
+    _multicast = False
+    _default_host = "255.255.255.255"
+    _default_port = VSCP_DEFAULT_UDP_PORT
 
-    # Date / time block GMT
-    if ((0 == e.year) and (0 == e.month) and (0 == e.day) and 
-            (0 == e.hour) and (0 == e.minute) and (0 == e.second)) :
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_YEAR_MSB ] = ((1900 + dt.year) >> 8) & 0xff
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_YEAR_LSB ] = (1900 + dt.year) & 0xff
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_MONTH ] = dt.month
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_DAY ] = dt.day
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_HOUR ] = dt.hour
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_MINUTE ] = dt.minute
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_SECOND ] = dt.second
-    else:
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_YEAR_MSB ] = (e.year >> 8) & 0xff
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_YEAR_LSB ] = e.year & 0xff
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_MONTH ] = e.month
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_DAY ] = e.day
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_HOUR ] = e.hour
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_MINUTE ] = e.minute
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_SECOND ] = e.second    
-
-    # VSCP Class 
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_CLASS_MSB ] = (e.vscpclass >> 8) & 0xff
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_CLASS_LSB ] = e.vscpclass & 0xff
-
-    # VSCP Type 
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_TYPE_MSB ] = (e.vscptype >> 8) & 0xff
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_TYPE_LSB ] = e.vscptype & 0xff
-
-    # GUID 
-    for i in (0,15) :
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_GUID + i ] = e.guid[i]
-
-    # Size
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_SIZE_MSB ] = (e.sizedata >> 8) & 0xff
-    frame[ vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_SIZE_LSB ] = e.sizedata & 0xff
-
-    # Data  
-    for i in (0,e.sizedata) :
-        frame[ vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_DATA + i ] = e.data[i]      
-
-    # Calculate CRC
-    binstr = ''.join('\\x{:02X}'.format(x) for x in frame[ 1:vscp.VSCP_MULTICAST_PACKET0_POS_VSCP_DATA + 13 ] )
-    framecrc = CRCCCITT(version='FFFF').calculate( binstr )
-
-    # CRC
-    frame[ 1 + vscp.VSCP_MULTICAST_PACKET0_HEADER_LENGTH + 13 ] = (framecrc >> 8) & 0xff
-    frame[ 1 + vscp.VSCP_MULTICAST_PACKET0_HEADER_LENGTH + 13 + 1 ] = framecrc & 0xff
-
-    # Shrink to frame size
-    frame = frame[0: (1 + vscp.VSCP_MULTICAST_PACKET0_HEADER_LENGTH + 13 + 2 ) ]
-
-    return frame
-
-################################################################################
-# Encrypt a VSCP frame with AES128/AES192/AES256
-#
-# Return decrypted frame
-#
-
-def encryptVscpFrame( frame, encryption ):
-
-    key = binascii.unhexlify( VSCP_DEFAULT_KEY16 )
-    prebyte = b"\x01"
-
-    if  vscp.VSCP_ENCRYPTION_NONE == encryption :
-        print("No encryption is used.")
-        return frame
-    elif vscp.VSCP_ENCRYPTION_AES128 == encryption :
-        print("AES128 encryption is used.")
-        key = binascii.unhexlify( VSCP_DEFAULT_KEY16 )
-        prebyte = b"\x01"
-    elif vscp.VSCP_ENCRYPTION_AES192 == encryption :
-        print("AES192 encryption is used.")
-        key = binascii.unhexlify( VSCP_DEFAULT_KEY24 )
-        prebyte = b"\x02"
-    elif vscp.VSCP_ENCRYPTION_AES256 == encryption :
-        print("AES256 encryption is used.")
-        key = binascii.unhexlify( VSCP_DEFAULT_KEY32 )
-        prebyte = b"\x03"
-    else :
-        print("Bad encryption argument - AES128 encryption used.")
-
-    # Frame must be 16 byte aligned for encryption
-    while ( len( frame ) - 1 ) % 16:
-        frame.append(0)
-
-    # Get initialization vector
-    iv = Random.new().read(16)
-    cipher = AES.new( key, AES.MODE_CBC, iv )
-    result = prebyte  + \
-        cipher.encrypt( str( frame[1:] ) ) + iv
-
-    return result
+    def __init__(self, host="255.255.255.255", port=VSCP_DEFAULT_UDP_PORT, **kwargs):
+        super(UdpClient, self).__init__(host, port, **kwargs)

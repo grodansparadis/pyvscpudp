@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-# FILE: vscp.py
+# FILE: __init__.py
 #
-# This file is part of the VSCP (http://www.vscp.org)
+# This file is part of the VSCP (https://www.vscp.org)
 #
 # The MIT License (MIT)
 #
-# Copyright (c) 2000-2017 Ake Hedman, Grodans Paradis AB <info@grodansparadis.com>
+# Copyright (c) 2000-2026 Ake Hedman, Grodans Paradis AB <info@grodansparadis.com>
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -25,8 +25,27 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-__all__ = ["udp"]
-from . import udp
+"""VSCP over UDP for Python.
+
+Send and receive VSCP events as UDP datagrams, compatible with the VSCP
+C++ UDP client (vscpClientUdp), the vscpl2drv-udp driver and VSCP firmware:
+nanosecond frames (packet type 1), AES-128/192/256 and HMAC authenticated
+frames, IPv4 and IPv6.
+"""
+
+from ._common import (format_guid, make_filter, new_event, parse_guid,
+                      event_timestamp_ns)
+from .datagram import DatagramError
+from .frame import (ENCRYPTION_AES128, ENCRYPTION_AES192, ENCRYPTION_AES256,
+                    ENCRYPTION_NONE, FrameError)
+from .udp import VSCP_DEFAULT_UDP_PORT, UdpClient
+from . import frame
+
+__all__ = ["UdpClient", "DatagramError", "FrameError", "frame", "new_event",
+           "make_filter", "parse_guid", "format_guid", "event_timestamp_ns",
+           "ENCRYPTION_NONE", "ENCRYPTION_AES128", "ENCRYPTION_AES192",
+           "ENCRYPTION_AES256", "VSCP_DEFAULT_UDP_PORT"]
 
 __author__ = 'Ake Hedman'
 __email__ = 'akhe@grodansparadis.com'
+__version__ = '1.0.0'
